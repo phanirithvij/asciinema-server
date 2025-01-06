@@ -108,6 +108,10 @@
                 type = lib.types.str;
                 default = "release-cookie";
               };
+              uploadSizeLimit = lib.mkOption {
+                type = lib.types.str;
+                default = "8000000";
+              };
             };
             config = lib.mkIf cfg.enable {
               services.postgresql = {
@@ -138,7 +142,7 @@
                 in {
                   Environment = "PORT=${
                       builtins.toString cfg.port
-                    } DATABASE_URL=postgres://${cfg.dbUser}:${cfg.dbPassword}@127.0.0.1/asciinema_server SECRET_KEY_BASE=${cfg.secretKeyBase} RELEASE_COOKIE=${cfg.releaseCookie}";
+                    } DATABASE_URL=postgres://${cfg.dbUser}:${cfg.dbPassword}@127.0.0.1/asciinema_server SECRET_KEY_BASE=${cfg.secretKeyBase} RELEASE_COOKIE=${cfg.releaseCookie} UPLOAD_SIZE_LIMIT=${cfg.uploadSizeLimit}";
                   ExecStart = "${pkg}/bin/server";
                   WorkingDirectory = "${pkg}/";
                 };
