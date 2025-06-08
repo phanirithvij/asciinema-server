@@ -54,3 +54,9 @@ npm-debug.log
 /uploads/*
 /cache
 /volumes
+
+# Nix
+.nix-mix
+.nix-hex
+result
+result-*

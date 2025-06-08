@@ -7,12 +7,33 @@
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, rust-overlay, flake-utils, }:
-    flake-utils.lib.eachDefaultSystem (system:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+      flake-utils,
+    }:
+    flake-utils.lib.eachDefaultSystem (
+      system:
       let
         overlays = [ (import rust-overlay) ];
         pkgs = import nixpkgs { inherit system overlays; };
         otp = pkgs.beam.packages.erlang_26;
+        vt_nif = pkgs.rustPlatform.buildRustPackage {
+          pname = "vt_nif";
+          version = "1.0.0";
+          # FIXME: Where the Rust code lives. For NIFs, this is usually native/my-rust-src
+          src = builtins.path { path = ./native/vt_nif; };
+          # A hash that ensures we're getting the right src.
+          # Get this hash by running `nix hash path native/my-rust-src`
+          # Nix will attempt to verify this when building and tell you the hash it got vs what it expected
+          cargoHash = "sha256-/SPVK4G1sdn7FPoDFJtfCZaBK40js2bTs/IXnTUGkJo=";
+        };
+        nodeDependencies = pkgs.importNpmLock.buildNodeModules {
+          npmRoot = ./assets/.;
+          nodejs = pkgs.nodejs;
+        };
       in
       {
         devShells.default = pkgs.mkShell {
@@ -20,7 +41,12 @@
             otp.elixir_1_18
             otp.elixir-ls
             nodejs_18
-            (rust-bin.stable."1.83.0".default.override { extensions = [ "rust-src" "rust-analyzer" ]; })
+            (rust-bin.stable."1.83.0".default.override {
+              extensions = [
+                "rust-src"
+                "rust-analyzer"
+              ];
+            })
             inotify-tools
             librsvg
           ];
@@ -51,13 +77,17 @@
           mixFodDeps = otp.fetchMixDeps {
             pname = "mix-deps-${pname}";
             inherit src version;
-            hash = "sha256-NoyG6g/muCAte5RNFVFNs7vP5IDGuys/ALZSuC/MVdw=";
+            hash = "sha256-o/YRSUz8UIH1RGqlW+OScEODo4g75AABMpoD+D4VZHQ=";
             mixEnv = "";
           };
 
           MIX_PATH = "${otp.hex}/lib/erlang/lib/hex/ebin";
 
-          nativeBuildInputs = with pkgs; [ inotify-tools librsvg nodejs ];
+          nativeBuildInputs = with pkgs; [
+            inotify-tools
+            librsvg
+            nodejs
+          ];
 
           preConfigure = ''
             mkdir -p priv/native
@@ -83,9 +113,17 @@
           '';
         };
 
-        nixosModules.default = { config, lib, pkgs, ... }:
-          let cfg = config.services.asciinema-server;
-          in {
+        nixosModules.default =
+          {
+            config,
+            lib,
+            pkgs,
+            ...
+          }:
+          let
+            cfg = config.services.asciinema-server;
+          in
+          {
             options.services.asciinema-server = {
               enable = lib.mkEnableOption "Enable the asciinema-server service";
               port = lib.mkOption {
@@ -116,56 +154,63 @@
             config = lib.mkIf cfg.enable {
               services.postgresql = {
                 enable = true;
-                ensureUsers = [{
-                  name = cfg.dbUser;
-                  ensureDBOwnership = true;
-                }];
+                ensureUsers = [
+                  {
+                    name = cfg.dbUser;
+                    ensureDBOwnership = true;
+                  }
+                ];
                 ensureDatabases = [ "asciinema_server" ];
               };
-              systemd.services.postgresql.postStart = let
-                password_file_path = config.sops.secrets.POSTGRES_PASSWORD.path;
-              in ''
-                $PSQL -tA <<'EOF'
-                  DO $$
-                  DECLARE password TEXT;
-                  BEGIN
-                    password := '${cfg.dbPassword}';
-                    EXECUTE format('ALTER ROLE "${cfg.dbUser}" WITH PASSWORD '''%s''';', password);
-                  END $$;
-                EOF
-              '';
+              systemd.services.postgresql.postStart =
+                let
+                  password_file_path = config.sops.secrets.POSTGRES_PASSWORD.path;
+                in
+                ''
+                  $PSQL -tA <<'EOF'
+                    DO $$
+                    DECLARE password TEXT;
+                    BEGIN
+                      password := '${cfg.dbPassword}';
+                      EXECUTE format('ALTER ROLE "${cfg.dbUser}" WITH PASSWORD '''%s''';', password);
+                    END $$;
+                  EOF
+                '';
 
               systemd.services."asciinema-server" = {
                 wantedBy = [ "multi-user.target" ];
 
-                serviceConfig = let pkg = self.packages.${pkgs.system}.default;
-                in {
-                  Environment = "PORT=${
-                      builtins.toString cfg.port
-                    } DATABASE_URL=postgres://${cfg.dbUser}:${cfg.dbPassword}@127.0.0.1/asciinema_server SECRET_KEY_BASE=${cfg.secretKeyBase} RELEASE_COOKIE=${cfg.releaseCookie} UPLOAD_SIZE_LIMIT=${cfg.uploadSizeLimit}";
-                  ExecStart = "${pkg}/bin/server";
-                  WorkingDirectory = "${pkg}/";
-                };
+                serviceConfig =
+                  let
+                    pkg = self.packages.${pkgs.system}.default;
+                  in
+                  {
+                    Environment = "PORT=${builtins.toString cfg.port} DATABASE_URL=postgres://${cfg.dbUser}:${cfg.dbPassword}@127.0.0.1/asciinema_server SECRET_KEY_BASE=${cfg.secretKeyBase} RELEASE_COOKIE=${cfg.releaseCookie} UPLOAD_SIZE_LIMIT=${cfg.uploadSizeLimit}";
+                    ExecStart = "${pkg}/bin/server";
+                    WorkingDirectory = "${pkg}/";
+                  };
               };
             };
           };
 
-      }) // {
-        nixosConfigurations.container = nixpkgs.lib.nixosSystem {
-          system = "x86_64-linux";
-          modules = [
-            self.nixosModules.x86_64-linux.default
-            ({ pkgs, config, ... }: {
+      }
+    )
+    // {
+      nixosConfigurations.container = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          self.nixosModules.x86_64-linux.default
+          (
+            { pkgs, config, ... }:
+            {
               boot.isContainer = true;
               networking.hostName = "asciinema-server";
-              networking.firewall.allowedTCPPorts =
-                [ config.services.asciinema-server.port ];
+              networking.firewall.allowedTCPPorts = [ config.services.asciinema-server.port ];
               services.asciinema-server.enable = true;
-              services.asciinema-server.secretKeyBase =
-                "2yISEaoQUC1Pd8sHWiJfHpUwwrVHXLFJVIlhtCAAKV5qvBK4QPia0tqQwxWlU8EAAAAAAAAAAAAAAAAAAA";
-
-            })
-          ];
-        };
+              services.asciinema-server.secretKeyBase = "2yISEaoQUC1Pd8sHWiJfHpUwwrVHXLFJVIlhtCAAKV5qvBK4QPia0tqQwxWlU8EAAAAAAAAAAAAAAAAAAA";
+            }
+          )
+        ];
       };
+    };
 }
